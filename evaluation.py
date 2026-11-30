@@ -6,7 +6,7 @@
 
 # MAGIC %md
 # MAGIC ### Avaliação do agente deployado no Agent Bricks
-# MAGIC ###### Roda os scorers do driver.py contra o app `agent-bricks-demo-agent`
+# MAGIC ###### Roda os scorers contra o app `agent-bricks-demo-agent`
 
 # COMMAND ----------
 
@@ -14,7 +14,6 @@
 from uuid import uuid4
 
 import mlflow
-import pandas
 import requests
 from databricks.sdk import WorkspaceClient
 
@@ -37,8 +36,7 @@ TRACING_EXPERIMENT = '/Shared/agentbricks_traces/demo-agent-hfsiud'
 EVAL_DATASET_VOLUME = f"/Volumes/{CATALOG}/{SCHEMA}/raw_data/eval_dataset"
 EVAL_DATASET_TABLE = f"{CATALOG}.{SCHEMA}.eval_dataset"
 
-# O experimento de tracing do app passa a ser o experimento ativo,
-# para as runs de avaliação ficarem junto dos traces do agente.
+# Avaliações ficam no mesmo experimento dos traces do agente
 mlflow.set_experiment(TRACING_EXPERIMENT)
 
 # COMMAND ----------
@@ -67,16 +65,9 @@ display(eval_dataset.to_df())
 
 # COMMAND ----------
 
-# MAGIC %md
-# MAGIC ### Scorers
-# MAGIC ###### Mesmos avaliadores do driver.py, com guarda para listas/spans vazios
-
-# COMMAND ----------
-
 # DBTITLE 1,Definindo scorers
 from mlflow.genai import scorers
 from mlflow.genai.scorers import RelevanceToQuery, Safety, Guidelines, scorer
-from mlflow.entities import Trace, Feedback, SpanType
 
 # Opção 1: Avaliadores padrão pré-construídos
 standard_scores = [Safety(), RelevanceToQuery()] # Outros: RetrievalRelevance, RetrievalGroundedness
@@ -93,194 +84,54 @@ personalized_score_2 = Guidelines(
 
 personalized_scores = [personalized_score_1, personalized_score_2]
 
-# Opção 3: Buscar avaliadores definidos na interface do usuário (guarda para lista vazia)
-_ui_scorers = scorers.list_scorers()
-has_data = _ui_scorers[0] if _ui_scorers else None
+# Opção 3: Buscar avaliadores definidos na interface do usuário
+ui_scores = scorers.list_scorers()
 
 # Opção 4: Avaliadores definidos usando funções
-# O autolog do OpenAI no agente gera spans CHAT_MODEL; se não houver nenhum
-# (ex.: falha antes da chamada ao modelo), a score não é calculada.
-@scorer
-def acceptable_response_time(trace: Trace) -> Feedback:
-    llm_spans = trace.search_spans(span_type=SpanType.CHAT_MODEL)
-    if not llm_spans:
-        return Feedback(value=None, rationale="Nenhum span CHAT_MODEL no trace; tempo de resposta não avaliado.")
+# Tempo total da chamada ao agente, em segundos
+@scorer(aggregations=["mean", "p90"])
+def response_time_s(trace):
+    return trace.info.execution_duration / 1000
 
-    llm_span = llm_spans[0]
-    response_time = (llm_span.end_time_ns - llm_span.start_time_ns) / 1e9
-    max_duration = 5.0
-
-    if response_time <= max_duration:
-        v = "yes"
-        r = f"LLM response time {response_time:.2f}s is within the {max_duration}s limit."
-    else:
-        v = "no"
-        r = f"LLM response time {response_time:.2f}s exceeds the {max_duration}s limit."
-
-    return Feedback(value=v, rationale=r)
-
-# Lista de scorers
-agent_scorers = standard_scores + personalized_scores + [acceptable_response_time] + ([has_data] if has_data else [])
+agent_scorers = standard_scores + personalized_scores + ui_scores + [response_time_s]
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ### Autenticação e chamada do app
-# MAGIC ###### Databricks Apps rejeita PAT; troca do token do notebook por um token OAuth com audience do app
-# MAGIC ###### https://docs.databricks.com/aws/en/dev-tools/databricks-apps/connect-local.md ("From a Databricks notebook")
+# MAGIC ### Chamada do agente
+# MAGIC ###### Databricks Apps não aceita o token do notebook: troca por um token OAuth do app
+# MAGIC ###### [docs](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/connect-local)
 
 # COMMAND ----------
 
-# DBTITLE 1,Token do app (token exchange)
+# DBTITLE 1,Token do app
 w = WorkspaceClient()
+app = w.apps.get(APP_NAME)
 
-APP_URL = w.apps.get(APP_NAME).url
-app_client_id = w.apps.get(APP_NAME).oauth2_app_client_id
-
-notebook_token = (
-    dbutils.notebook.entry_point.getDbutils()
-    .notebook().getContext().apiToken().get()
-)
-
-response = requests.post(
-    url=f"{w.config.host}/oidc/v1/token",
-    data={
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-        "subject_token": notebook_token,
-        "subject_token_type": "urn:databricks:params:oauth:token-type:personal-access-token",
-        "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
-        "scope": "all-apis",
-        "audience": app_client_id,
-    },
-)
-audience_token = response.json()["access_token"]
+token = requests.post(f"{w.config.host}/oidc/v1/token", data={
+    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+    "subject_token": dbutils.notebook.entry_point.getDbutils().notebook().getContext().apiToken().get(),
+    "subject_token_type": "urn:databricks:params:oauth:token-type:personal-access-token",
+    "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+    "scope": "all-apis",
+    "audience": app.oauth2_app_client_id,
+}).json()["access_token"]
 
 # COMMAND ----------
 
-# DBTITLE 1,Invocando o agente
-# Contrato: POST /api/invocations (README do projeto demo-agent).
-# As ferramentas do app usam auth = "user" (OBO): o token enviado aqui é repassado
-# e as ferramentas rodam com as permissões UC do chamador.
-def invoke_app(question, session_id):
-    response = requests.post(
-        url=f"{APP_URL}/api/invocations",
-        headers={
-            "Authorization": f"Bearer {audience_token}",
-            "X-Routing-Key": session_id, # sticky routing; não é autenticação nem session state
-        },
-        json={
-            "id": str(uuid4()),
-            "session_id": session_id,
-            "input": {"messages": [{"role": "user", "content": question}]},
-        },
-        timeout=300,
-    )
+# DBTITLE 1,Função de avaliação
+def predict_wrapper(question):
+    response = requests.post(f"{app.url}/api/invocations",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"id": str(uuid4()), "session_id": str(uuid4()),
+              "input": [{"role": "user", "content": question}]})
     response.raise_for_status()
-    return response.json()
-
-# A resposta traz {"output": [...], "status": ...}; cada mensagem de texto do
-# assistente tem "content" como string (itens de reasoning/tool_calls têm outro formato).
-def extract_text(output):
-    for msg in reversed(output or []):
-        if msg.get("role") == "assistant" and isinstance(msg.get("content"), str) and msg["content"].strip():
-            return msg["content"]
-    return ""
+    return response.json()["output"][-1]["content"]
 
 # COMMAND ----------
 
-# DBTITLE 1,extract_question
-# Extrai a pergunta de um registro do dataset (formato de `inputs` pode variar)
-def extract_question(inputs):
-    if isinstance(inputs, dict):
-        if isinstance(inputs.get("question"), str):
-            return inputs["question"]
-        if isinstance(inputs.get("content"), str):
-            return inputs["content"]
-        if isinstance(inputs.get("input"), list) and inputs["input"]:
-            return inputs["input"][0].get("content")
-        if isinstance(inputs.get("messages"), list) and inputs["messages"]:
-            return inputs["messages"][0].get("content")
-    return str(inputs)
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ### Executando o agente sobre o dataset
-# MAGIC ###### Uma sessão nova por pergunta; o session_id liga a resposta ao trace do app
-
-# COMMAND ----------
-
-# DBTITLE 1,Loop de invocações
-invocations = []
-for record in eval_dataset.to_df().to_dict("records"):
-    question = extract_question(record.get("inputs"))
-
-    session_id = str(uuid4()) # sessão nova por pergunta, para não misturar histórico
-    result = invoke_app(question, session_id)
-
-    invocations.append({
-        "session_id": session_id,
-        "question": question,
-        "response": extract_text(result.get("output")),
-        "status": result.get("status"),
-    })
-
-display(pandas.DataFrame(invocations))
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ### Traces do app
-# MAGIC ###### O trace de cada invocação fica no experimento de tracing do app, marcado com
-# MAGIC ###### o metadata `mlflow.trace.session` = session_id (via `start_trace` no agente).
-# MAGIC ###### Não dá para passar predict_fn remoto ao `mlflow.genai.evaluate`: os traces
-# MAGIC ###### ficariam no experimento do app sem a tag da run de avaliação. Por isso,
-# MAGIC ###### recuperamos os traces e avaliamos sobre eles, sem predict_fn.
-
-# COMMAND ----------
-
-# DBTITLE 1,Recuperando traces e associando ao dataset
-app_exp = mlflow.get_experiment_by_name(TRACING_EXPERIMENT)
-traces_df = mlflow.search_traces(
-    experiment_ids=[app_exp.experiment_id], max_results=500, order_by=["timestamp_ms DESC"]
-)
-
-# Cada session_id é um UUID novo desta avaliação, então o match é exato.
-traces_df["session_id"] = traces_df["trace_metadata"].apply(
-    lambda m: (m or {}).get("mlflow.trace.session")
-)
-traces_df = traces_df[traces_df["session_id"].isin({i["session_id"] for i in invocations})]
-
-invocations_df = pandas.DataFrame(invocations)
-matched = invocations_df.merge(
-    traces_df[["trace", "session_id"]], on="session_id", how="inner"
-)
-
-# Associa as expectativas do dataset à pergunta correspondente
-records_df = pandas.DataFrame(
-    [
-        {
-            "question": extract_question(r.get("inputs")),
-            "expectations": r.get("expectations"),
-        }
-        for r in eval_dataset.to_df().to_dict("records")
-    ]
-)
-eval_df = matched.merge(records_df, on="question", how="inner")
-# Com a coluna `trace`, inputs/outputs vêm do próprio trace
-eval_df = eval_df[["trace", "expectations"]]
-
-display(eval_df)
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ### Avaliação
-
-# COMMAND ----------
-
-# DBTITLE 1,Avaliação (sem predict_fn, sobre os traces do app)
-results = mlflow.genai.evaluate(data=eval_df, scorers=agent_scorers)
+# DBTITLE 1,Avaliação
+results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, scorers=agent_scorers)
 
 # COMMAND ----------
 
@@ -291,4 +142,5 @@ session = mlflow.genai.labeling.create_labeling_session(
     label_schemas=["feedback", "nps"]
 )
 
+traces_df = mlflow.search_traces(run_id=results.run_id)
 session.add_traces(traces_df)
