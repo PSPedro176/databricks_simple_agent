@@ -15,6 +15,7 @@
 # COMMAND ----------
 
 # DBTITLE 1,Bibliotecas
+import time
 from uuid import uuid4
 
 import mlflow
@@ -144,33 +145,34 @@ token = requests.post(f"{w.config.host}/oidc/v1/token", data={
 # COMMAND ----------
 
 # DBTITLE 1,Invocando o agente
-# Cada chamada usa um session_id novo; o app grava esse id no metadata do trace
 def invoke_agent(question):
-    session_id = str(uuid4())
     requests.post(f"{app.url}/api/invocations",
         headers={"Authorization": f"Bearer {token}"},
-        json={"id": str(uuid4()), "session_id": session_id,
+        json={"id": str(uuid4()), "session_id": str(uuid4()),
               "input": {"messages": [{"role": "user", "content": question}]}},
     ).raise_for_status()
-    return session_id
 
-# session_id -> expectations do dataset
-expectations = {
-    invoke_agent(r["inputs"]["question"]): r["expectations"]
-    for r in eval_dataset.to_df().to_dict("records")
-}
+start_ms = int(time.time() * 1000)
+
+# pergunta -> expectations do dataset
+expectations = {r["inputs"]["question"]: r["expectations"] for r in eval_dataset.to_df().to_dict("records")}
+for question in expectations:
+    invoke_agent(question)
 
 # COMMAND ----------
 
 # DBTITLE 1,Recuperando os traces completos do app
-traces = mlflow.search_traces(max_results=2 * len(expectations), order_by=["timestamp_ms DESC"], return_type="list")
+# Traces gravados pelo app depois do início das chamadas, associados à pergunta que contêm.
+# O session_id não serve como chave: com tools OBO, o app grava um hash dele no trace.
+# Se vier incompleto, aguarde alguns segundos: o app grava os traces de forma assíncrona.
+traces = mlflow.search_traces(filter_string=f"attributes.timestamp_ms > {start_ms}", return_type="list")
 
-# Unindo traces com expectations via session_id (mlflow.trace.session)
-data = [
-    {"trace": t, "expectations": expectations[t.info.trace_metadata["mlflow.trace.session"]]}
-    for t in traces
-    if t.info.trace_metadata.get("mlflow.trace.session") in list(expectations.keys())
-]
+# Unindo traces com expectations pela pergunta
+data = []
+for t in traces:
+    question = next((q for q in expectations if q in (t.data.request or "")), None)
+    if question:
+        data.append({"trace": t, "expectations": expectations[question]})
 print(f"{len(data)} de {len(expectations)} traces encontrados")
 
 # COMMAND ----------
