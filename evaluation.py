@@ -3,28 +3,24 @@
 # [tool.databricks.environment]
 # environment_version = "6"
 # ///
-# MAGIC %pip install -U -qqqq mlflow-skinny[databricks] databricks-sdk requests 'databricks-agentbricks[openai]==0.11.0'
+# MAGIC %pip install -U -qqqq mlflow-skinny[databricks] databricks-sdk requests
 # MAGIC dbutils.library.restartPython()
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ### Avaliação do agente deployado no Agent Bricks
-# MAGIC ###### Roda os scorers sobre o código do agente `demo-agent`, com traces completos
+# MAGIC ###### Roda os scorers contra o app `agent-bricks-demo-agent`
 
 # COMMAND ----------
 
 # DBTITLE 1,Bibliotecas
-import sys
 import time
 from uuid import uuid4
 
 import mlflow
 import requests
-from agents import Runner, set_default_openai_api, set_default_openai_client
 from databricks.sdk import WorkspaceClient
-from databricks_openai import AsyncDatabricksOpenAI
-from databricks_openai.agents import McpServer
 from mlflow.genai import scorers
 from mlflow.genai.scorers import RelevanceToQuery, Safety, Correctness, Guidelines, scorer
 from mlflow.genai.databricks import review_queues as rq
@@ -43,8 +39,6 @@ SCHEMA = 'demo_agents'
 #################
 
 APP_NAME = 'agent-bricks-demo-agent'
-# Cópia do código do agente sincronizada pelo `agentbricks deploy`
-AGENT_CODE_PATH = '/Workspace/Users/your.email@email.com/agentbricks_deployments/demo-agent' # TODO: Atualizar
 TRACING_EXPERIMENT = '/Shared/agentbricks_traces/demo-agent-hfsiud'
 
 EVAL_DATASET_VOLUME = f"/Volumes/{CATALOG}/{SCHEMA}/raw_data/eval_dataset"
@@ -132,58 +126,72 @@ for s in code_scores:
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ### Agente
-# MAGIC ###### O mesmo agente do app, montado no notebook: o `evaluate` recebe o agente e o dataset, e os traces incluem LLM e tools
+# MAGIC ### Chamada do agente
+# MAGIC ###### Databricks Apps não aceita o token do notebook: troca por um token OAuth do app
+# MAGIC ###### [docs](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/connect-local)
 
 # COMMAND ----------
 
-# DBTITLE 1,Carregando o agente
-sys.path.insert(0, AGENT_CODE_PATH)
-from agent.agent import create_agent # mesmo prompt, modelo e tools do app
-
-mlflow.openai.autolog()
-set_default_openai_client(AsyncDatabricksOpenAI(use_ai_gateway=True)) # modelos system.ai via Unity Gateway
-set_default_openai_api("chat_completions")
-
+# DBTITLE 1,Token do app
 w = WorkspaceClient()
+app = w.apps.get(APP_NAME)
+
+token = requests.post(f"{w.config.host}/oidc/v1/token", data={
+    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+    "subject_token": dbutils.notebook.entry_point.getDbutils().notebook().getContext().apiToken().get(),
+    "subject_token_type": "urn:databricks:params:oauth:token-type:personal-access-token",
+    "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+    "scope": "all-apis",
+    "audience": app.oauth2_app_client_id,
+}).json()["access_token"]
 
 # COMMAND ----------
 
-# DBTITLE 1,Função de avaliação
-# As tools UC vêm do MCP gerenciado de funções do schema, com a identidade do notebook
-async def predict_fn(question):
-    async with McpServer(url=f"{w.config.host}/api/2.0/mcp/functions/{CATALOG}/{SCHEMA}", workspace_client=w) as uc_tools:
-        result = await Runner.run(create_agent("eval", mcp=[uc_tools]), question)
-        return result.final_output
+# DBTITLE 1,Invocando o agente
+def invoke_agent(question):
+    requests.post(f"{app.url}/api/invocations",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"id": str(uuid4()), "session_id": str(uuid4()),
+              "input": {"messages": [{"role": "user", "content": question}]}},
+    ).raise_for_status()
+
+start_ms = int(time.time() * 1000)
+
+# pergunta -> expectations do dataset
+expectations = {r["inputs"]["question"]: r["expectations"] for r in eval_dataset.to_df().to_dict("records")}
+for question in expectations:
+    invoke_agent(question)
+
+# COMMAND ----------
+
+# DBTITLE 1,Recuperando os traces completos do app
+# Traces gravados pelo app depois do início das chamadas, associados à pergunta que contêm.
+# O session_id não serve como chave: com tools OBO, o app grava um hash dele no trace.
+# Se vier incompleto, aguarde alguns segundos: o app grava os traces de forma assíncrona.
+traces = mlflow.search_traces(filter_string=f"attributes.timestamp_ms > {start_ms}", return_type="list")
+
+# Unindo traces com expectations pela pergunta
+data = []
+for t in traces:
+    question = next((q for q in expectations if q in (t.data.request or "")), None)
+    if question:
+        data.append({"trace": t, "expectations": expectations[question]})
+print(f"{len(data)} de {len(expectations)} traces encontrados")
 
 # COMMAND ----------
 
 # DBTITLE 1,Avaliação
-results = mlflow.genai.evaluate(
-    data=eval_dataset,
-    predict_fn=predict_fn,
-    scorers=agent_scorers,
-    model_id=mlflow.get_active_model_id(),
-)
+# Sem predict_fn: inputs, outputs e etapas (LLM, tools) vêm do próprio trace
+# O evaluate reaproveita a run ativa: registrar o dataset nela mantém a referência a ele no MLflow
+with mlflow.start_run():
+    mlflow.log_input(eval_dataset, context="evaluation")
+    results = mlflow.genai.evaluate(data=data, scorers=agent_scorers, model_id=mlflow.get_active_model_id())
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC #### Alternativas: avaliar o app publicado
-# MAGIC ###### Databricks Apps não aceita o token do notebook, por isso a troca por um token OAuth do app ([docs](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/connect-local))
-# MAGIC ```python
-# MAGIC app = w.apps.get(APP_NAME)
-# MAGIC token = requests.post(f"{w.config.host}/oidc/v1/token", data={
-# MAGIC     "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-# MAGIC     "subject_token": dbutils.notebook.entry_point.getDbutils().notebook().getContext().apiToken().get(),
-# MAGIC     "subject_token_type": "urn:databricks:params:oauth:token-type:personal-access-token",
-# MAGIC     "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
-# MAGIC     "scope": "all-apis",
-# MAGIC     "audience": app.oauth2_app_client_id,
-# MAGIC }).json()["access_token"]
-# MAGIC ```
-# MAGIC ###### 1. Mais simples, traces sem as etapas do agente: uma função que chama o app para cada linha.
-# MAGIC ###### Schema: as chaves de `inputs` do dataset (`question`, definida no `setup`) viram os argumentos da função, e o retorno vira `outputs`.
+# MAGIC #### Alternativas
+# MAGIC ###### Mais rápida, mas traces menos detalhados: passar uma função ao `evaluate`, que chama o agente para cada linha.
 # MAGIC ```python
 # MAGIC def predict_wrapper(question):
 # MAGIC     response = requests.post(f"{app.url}/api/invocations",
@@ -195,34 +203,7 @@ results = mlflow.genai.evaluate(
 # MAGIC
 # MAGIC results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, scorers=agent_scorers)
 # MAGIC ```
-# MAGIC ###### 2. Traces completos do app: chama o app e depois avalia os traces que ele gravou, associados às perguntas do dataset.
-# MAGIC ```python
-# MAGIC def invoke_agent(question):
-# MAGIC     requests.post(f"{app.url}/api/invocations",
-# MAGIC         headers={"Authorization": f"Bearer {token}"},
-# MAGIC         json={"id": str(uuid4()), "session_id": str(uuid4()),
-# MAGIC               "input": {"messages": [{"role": "user", "content": question}]}},
-# MAGIC     ).raise_for_status()
-# MAGIC
-# MAGIC start_ms = int(time.time() * 1000)
-# MAGIC expectations = {r["inputs"]["question"]: r["expectations"] for r in eval_dataset.to_df().to_dict("records")}
-# MAGIC for question in expectations:
-# MAGIC     invoke_agent(question)
-# MAGIC
-# MAGIC # O session_id não serve como chave: com tools OBO, o app grava um hash dele no trace
-# MAGIC traces = mlflow.search_traces(filter_string=f"attributes.timestamp_ms > {start_ms}", return_type="list")
-# MAGIC data = []
-# MAGIC for t in traces:
-# MAGIC     question = next((q for q in expectations if q in (t.data.request or "")), None)
-# MAGIC     if question:
-# MAGIC         data.append({"trace": t, "expectations": expectations[question]})
-# MAGIC
-# MAGIC # O evaluate reaproveita a run ativa: registrar o dataset nela mantém a referência a ele
-# MAGIC with mlflow.start_run():
-# MAGIC     mlflow.log_input(eval_dataset, context="evaluation")
-# MAGIC     results = mlflow.genai.evaluate(data=data, scorers=agent_scorers, model_id=mlflow.get_active_model_id())
-# MAGIC ```
-# MAGIC ###### 3. Reaproveitar traces existentes do experimento, sem o dataset: scorers que dependem de `expectations` (ex.: Correctness) são ignorados
+# MAGIC ###### Reaproveitar traces existentes do experimento, sem o dataset: scorers que dependem de `expectations` (ex.: Correctness) são ignorados
 # MAGIC ```python
 # MAGIC traces = mlflow.search_traces(max_results=500, order_by=["timestamp_ms DESC"], return_type="list")
 # MAGIC results = mlflow.genai.evaluate(data=traces, scorers=agent_scorers)
@@ -272,5 +253,4 @@ queue = existing_queues.get(QUEUE_NAME) or rq.create_review_queue(
 
 rq.add_review_queue_member(exp_id, queue.queue_id, user="your.email@email.com") # TODO: Atualizar
 
-traces = mlflow.search_traces(run_id=results.run_id, return_type="list")
-rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=[t.info.trace_id for t in traces])
+rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=[d["trace"].info.trace_id for d in data])
