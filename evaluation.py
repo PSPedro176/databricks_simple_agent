@@ -16,6 +16,9 @@ from uuid import uuid4
 import mlflow
 import requests
 from databricks.sdk import WorkspaceClient
+from mlflow.genai import scorers
+from mlflow.genai.scorers import RelevanceToQuery, Safety, Correctness, Guidelines, scorer
+from mlflow.genai.databricks import review_queues as rq
 
 # COMMAND ----------
 
@@ -66,9 +69,6 @@ display(eval_dataset.to_df())
 # COMMAND ----------
 
 # DBTITLE 1,Definindo scorers
-from mlflow.genai import scorers
-from mlflow.genai.scorers import RelevanceToQuery, Safety, Correctness, Guidelines, scorer
-
 # Opção 1: Avaliadores padrão pré-construídos
 # Correctness compara a resposta com os expected_facts do dataset
 standard_scores = [Safety(), RelevanceToQuery(), Correctness()] # Outros: RetrievalRelevance, RetrievalGroundedness
@@ -150,12 +150,47 @@ results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, s
 
 # COMMAND ----------
 
-# DBTITLE 1,Criando labeling session
-session = mlflow.genai.labeling.create_labeling_session(
-    name="model_session_feedback",
-    assigned_users=["your.email@email.com"], # TODO: Atualizar
-    label_schemas=["feedback", "nps"]
+# MAGIC %md
+# MAGIC ### Revisão humana
+# MAGIC ###### Review queues (Beta): requer o preview "MLflow Review Queues" no workspace
+
+# COMMAND ----------
+
+# DBTITLE 1,Criando perguntas de revisão
+exp_id = mlflow.get_experiment_by_name(TRACING_EXPERIMENT).experiment_id
+
+# Reaproveita perguntas com o mesmo título, para não duplicar ao rodar de novo
+existing_questions = {q.title: q for q in rq.list_review_questions(exp_id)}
+
+feedback_question = existing_questions.get("feedback") or rq.create_review_question(
+    exp_id,
+    title="feedback",
+    type="FEEDBACK",
+    input=rq.InputPassFail(positive_label="Correta", negative_label="Incorreta"),
+    instruction="A resposta está correta e usa os dados do cliente retornados pelas tools?",
+    enable_comment=True,
+)
+nps_question = existing_questions.get("nps") or rq.create_review_question(
+    exp_id,
+    title="nps",
+    type="FEEDBACK",
+    input=rq.InputNumeric(min_value=0, max_value=10),
+    instruction="De 0 a 10, quanto você recomendaria essa resposta?",
 )
 
+# COMMAND ----------
+
+# DBTITLE 1,Criando review queue
+QUEUE_NAME = "model_session_feedback"
+
+existing_queues = {q.display_name: q for q in rq.list_review_queues(exp_id)}
+queue = existing_queues.get(QUEUE_NAME) or rq.create_review_queue(
+    exp_id,
+    QUEUE_NAME,
+    question_ids=[feedback_question.question_id, nps_question.question_id],
+)
+
+rq.add_review_queue_member(exp_id, queue.queue_id, user="your.email@email.com") # TODO: Atualizar
+
 traces_df = mlflow.search_traces(run_id=results.run_id)
-session.add_traces(traces_df)
+rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=traces_df["trace_id"].tolist())
