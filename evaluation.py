@@ -132,10 +132,14 @@ for s in code_scores:
 
 # COMMAND ----------
 
-# DBTITLE 1,Token do app
+# DBTITLE 1,App
 w = WorkspaceClient()
 app = w.apps.get(APP_NAME)
 
+# COMMAND ----------
+
+# DBTITLE 1,Invocando o agente
+# Token gerado junto com as chamadas: ele expira, e um token antigo faz as tools falharem (502)
 token = requests.post(f"{w.config.host}/oidc/v1/token", data={
     "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
     "subject_token": dbutils.notebook.entry_point.getDbutils().notebook().getContext().apiToken().get(),
@@ -145,9 +149,6 @@ token = requests.post(f"{w.config.host}/oidc/v1/token", data={
     "audience": app.oauth2_app_client_id,
 }).json()["access_token"]
 
-# COMMAND ----------
-
-# DBTITLE 1,Invocando o agente
 def invoke_agent(question):
     requests.post(f"{app.url}/api/invocations",
         headers={"Authorization": f"Bearer {token}"},
