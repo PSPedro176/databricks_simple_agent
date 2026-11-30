@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %pip install -U -qqqq backoff databricks-openai uv databricks-agents mlflow-skinny[databricks]
 # MAGIC dbutils.library.restartPython()
 
@@ -17,7 +21,7 @@ import pandas
 
 # DBTITLE 1,Variáveis
 # TODO: Atualizar
-CATALOG = 'demo_catalog'
+CATALOG = 'perdomo_demos_workspace_catalog'
 SCHEMA = 'demo_agents'
 #################
 
@@ -30,11 +34,6 @@ UC_TOOL_NAMES = [
     f"{CATALOG}.{SCHEMA}.get_customer_by_email",
     f"{CATALOG}.{SCHEMA}.get_billing_and_subs"
 ]
-
-INPUT_EXAMPLE = {"input": [{
-            "role": "user", "content": "What is the full name and address of the customer with the email john21@example.net?"
-}]}
-
 
 # COMMAND ----------
 
@@ -66,7 +65,7 @@ prompt_v1 = mlflow.genai.register_prompt(
 # MAGIC import mlflow
 # MAGIC import openai
 # MAGIC from databricks.sdk import WorkspaceClient
-# MAGIC from databricks_openai import UCFunctionToolkit, VectorSearchRetrieverTool
+# MAGIC from databricks_openai import DatabricksOpenAI, UCFunctionToolkit, VectorSearchRetrieverTool
 # MAGIC from mlflow.entities import SpanType
 # MAGIC from mlflow.pyfunc import ResponsesAgent
 # MAGIC from mlflow.types.responses import (
@@ -84,17 +83,17 @@ prompt_v1 = mlflow.genai.register_prompt(
 # MAGIC # Define your LLM endpoint and system prompt
 # MAGIC ############################################
 # MAGIC # TODO: Atualizar
-# MAGIC CATALOG = 'demo_catalog'
+# MAGIC CATALOG = 'perdomo_demos_workspace_catalog'
 # MAGIC SCHEMA = 'demo_agents'
 # MAGIC #################
-# MAGIC LLM_ENDPOINT_NAME = "databricks-claude-3-7-sonnet"
+# MAGIC LLM_ENDPOINT_NAME = "system.ai.gemini-3-8-flash"
 # MAGIC
 # MAGIC PROMPT_NAME = f'{CATALOG}.{SCHEMA}.demo_prompt'
 # MAGIC UC_TOOL_NAMES = [
 # MAGIC     f"{CATALOG}.{SCHEMA}.get_customer_by_email",
 # MAGIC     f"{CATALOG}.{SCHEMA}.get_billing_and_subs"
 # MAGIC ]
-# MAGIC SYSTEM_PROMPT = mlflow.genai.load_prompt(name_or_uri=f"prompts:/{PROMPT_NAME}/3").template
+# MAGIC SYSTEM_PROMPT = mlflow.genai.load_prompt(name_or_uri=f"prompts:/{PROMPT_NAME}/1").template
 # MAGIC
 # MAGIC ###############################################################################
 # MAGIC ## Define tools for your agent, enabling it to retrieve data or take actions
@@ -150,7 +149,7 @@ prompt_v1 = mlflow.genai.register_prompt(
 # MAGIC         self.llm_endpoint = llm_endpoint
 # MAGIC         self.workspace_client = WorkspaceClient()
 # MAGIC         self.model_serving_client: OpenAI = (
-# MAGIC             self.workspace_client.serving_endpoints.get_open_ai_client()
+# MAGIC             DatabricksOpenAI(use_ai_gateway=True)
 # MAGIC         )
 # MAGIC         self._tools_dict = {tool.name: tool for tool in tools}
 # MAGIC
@@ -242,6 +241,10 @@ dbutils.library.restartPython()
 
 # DBTITLE 1,Testando agente
 from agent import AGENT
+INPUT_EXAMPLE = {"input": [{
+            "role": "user", "content": "What is the full name and address of the customer with the email john21@example.net?"
+}]}
+
 AGENT.predict(INPUT_EXAMPLE)
 
 # COMMAND ----------
@@ -249,10 +252,10 @@ AGENT.predict(INPUT_EXAMPLE)
 # DBTITLE 1,Inicializando experimento/criando nova run
 # Determine Databricks resources to specify for automatic auth passthrough at deployment time
 from agent import UC_TOOL_NAMES, LLM_ENDPOINT_NAME
-from mlflow.models.resources import DatabricksFunction, DatabricksServingEndpoint
-from pkg_resources import get_distribution
+from mlflow.models.resources import DatabricksFunction
+from importlib.metadata import version
 
-resources = [DatabricksServingEndpoint(endpoint_name=LLM_ENDPOINT_NAME)]
+resources = []
 for tool_name in UC_TOOL_NAMES:
     resources.append(DatabricksFunction(function_name=tool_name))
 
@@ -262,9 +265,9 @@ with mlflow.start_run():
         python_model="agent.py",
         input_example=INPUT_EXAMPLE,
         pip_requirements=[
-            "databricks-openai",
+            "databricks-openai>=0.19.0",
             "backoff",
-            f"databricks-connect=={get_distribution('databricks-connect').version}",
+            f"databricks-connect=={version('databricks-connect')}",
         ],
         resources=resources,
     )
