@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %pip install -U -qqqq mlflow-skinny[databricks] databricks-sdk requests
 # MAGIC dbutils.library.restartPython()
 
@@ -40,7 +44,6 @@ EVAL_DATASET_VOLUME = f"/Volumes/{CATALOG}/{SCHEMA}/raw_data/eval_dataset"
 EVAL_DATASET_TABLE = f"{CATALOG}.{SCHEMA}.eval_dataset"
 
 # Modelos OSS usados como juízes, via Unity Gateway
-# TODO: Confirmar os nomes em system.ai no Catalog Explorer
 JUDGE_GLM = "databricks:/system.ai.glm-5-3"
 JUDGE_DEEPSEEK = "databricks:/system.ai.deepseek-v4-flash"
 
@@ -160,13 +163,13 @@ expectations = {
 # COMMAND ----------
 
 # DBTITLE 1,Recuperando os traces completos do app
-# Se vier incompleto, aguarde alguns segundos: o app grava os traces de forma assíncrona
 traces = mlflow.search_traces(max_results=2 * len(expectations), order_by=["timestamp_ms DESC"], return_type="list")
 
+# Unindo traces com expectations via session_id (mlflow.trace.session)
 data = [
     {"trace": t, "expectations": expectations[t.info.trace_metadata["mlflow.trace.session"]]}
     for t in traces
-    if t.info.trace_metadata.get("mlflow.trace.session") in expectations
+    if t.info.trace_metadata.get("mlflow.trace.session") in list(expectations.keys())
 ]
 print(f"{len(data)} de {len(expectations)} traces encontrados")
 
@@ -179,9 +182,8 @@ results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ###### Alternativa mais simples: passar uma função ao `evaluate`, que chama o agente para cada linha.
-# MAGIC ###### Schema: as chaves de `inputs` do dataset (`question`, definida no `setup`) viram os argumentos da função, e o retorno vira `outputs`.
-# MAGIC ###### Limitação: o trace avaliado é o da função no notebook, sem as etapas internas do agente.
+# MAGIC #### Alternativas
+# MAGIC ###### Mais rápida, mas traces menos detalhados: passar uma função ao `evaluate`, que chama o agente para cada linha.
 # MAGIC ```python
 # MAGIC def predict_wrapper(question):
 # MAGIC     response = requests.post(f"{app.url}/api/invocations",
@@ -192,6 +194,11 @@ results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
 # MAGIC     return response.json()["output"]["output"][-1]["content"]
 # MAGIC
 # MAGIC results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, scorers=agent_scorers)
+# MAGIC ```
+# MAGIC ###### Reaproveitar traces existentes ou forçar avaliação a cada trace
+# MAGIC ```python
+# MAGIC data = mlflow.search_traces(max_results=500, order_by=["timestamp_ms DESC"], return_type="list")
+# MAGIC results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
 # MAGIC ```
 
 # COMMAND ----------
