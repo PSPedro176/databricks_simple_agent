@@ -39,6 +39,11 @@ TRACING_EXPERIMENT = '/Shared/agentbricks_traces/demo-agent-hfsiud'
 EVAL_DATASET_VOLUME = f"/Volumes/{CATALOG}/{SCHEMA}/raw_data/eval_dataset"
 EVAL_DATASET_TABLE = f"{CATALOG}.{SCHEMA}.eval_dataset"
 
+# Modelos OSS usados como juízes, via Unity Gateway
+# TODO: Confirmar os nomes em system.ai no Catalog Explorer
+JUDGE_GLM = "databricks:/system.ai.glm-5-3"
+JUDGE_DEEPSEEK = "databricks:/system.ai.deepseek-v4-flash"
+
 # Avaliações ficam no mesmo experimento dos traces do agente
 mlflow.set_experiment(TRACING_EXPERIMENT)
 
@@ -71,16 +76,18 @@ display(eval_dataset.to_df())
 # DBTITLE 1,Definindo scorers
 # Opção 1: Avaliadores padrão pré-construídos
 # Correctness compara a resposta com os expected_facts do dataset
-standard_scores = [Safety(), RelevanceToQuery(), Correctness()] # Outros: RetrievalRelevance, RetrievalGroundedness
+standard_scores = [Safety(model=JUDGE_GLM), RelevanceToQuery(model=JUDGE_GLM), Correctness(model=JUDGE_GLM)] # Outros: RetrievalRelevance, RetrievalGroundedness
 
 # Opção 2: Avaliadores para diretrizes personalizadas
 personalized_score_1 = Guidelines(
     guidelines="The response must be in the same language of the question.",
     name="same_language",
+    model=JUDGE_DEEPSEEK,
 )
 personalized_score_2 = Guidelines(
     guidelines="The question must contain an e-mail using an '@'.",
     name="has_email",
+    model=JUDGE_DEEPSEEK,
 )
 
 personalized_scores = [personalized_score_1, personalized_score_2]
