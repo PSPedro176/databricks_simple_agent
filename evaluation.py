@@ -67,10 +67,11 @@ display(eval_dataset.to_df())
 
 # DBTITLE 1,Definindo scorers
 from mlflow.genai import scorers
-from mlflow.genai.scorers import RelevanceToQuery, Safety, Guidelines, scorer
+from mlflow.genai.scorers import RelevanceToQuery, Safety, Correctness, Guidelines, scorer
 
 # Opção 1: Avaliadores padrão pré-construídos
-standard_scores = [Safety(), RelevanceToQuery()] # Outros: RetrievalRelevance, RetrievalGroundedness
+# Correctness compara a resposta com os expected_facts do dataset
+standard_scores = [Safety(), RelevanceToQuery(), Correctness()] # Outros: RetrievalRelevance, RetrievalGroundedness
 
 # Opção 2: Avaliadores para diretrizes personalizadas
 personalized_score_1 = Guidelines(
@@ -84,16 +85,29 @@ personalized_score_2 = Guidelines(
 
 personalized_scores = [personalized_score_1, personalized_score_2]
 
-# Opção 3: Buscar avaliadores definidos na interface do usuário
-ui_scores = scorers.list_scorers()
-
 # Opção 4: Avaliadores definidos usando funções
 # Tempo total da chamada ao agente, em segundos
 @scorer(aggregations=["mean", "p90"])
 def response_time_s(trace):
     return trace.info.execution_duration / 1000
 
-agent_scorers = standard_scores + personalized_scores + ui_scores + [response_time_s]
+code_scores = standard_scores + personalized_scores + [response_time_s]
+
+# Opção 3: Buscar avaliadores registrados no experimento (UI ou .register()),
+# ignorando os já definidos acima
+code_names = {s.name for s in code_scores}
+ui_scores = [s for s in scorers.list_scorers() if s.name not in code_names]
+
+agent_scorers = code_scores + ui_scores
+
+# COMMAND ----------
+
+# DBTITLE 1,Registrando scorers no experimento
+# Registra apenas os que ainda não existem no experimento
+registered = {s.name for s in scorers.list_scorers()}
+for s in code_scores:
+    if s.name not in registered:
+        s.register(name=s.name)
 
 # COMMAND ----------
 
@@ -124,9 +138,10 @@ def predict_wrapper(question):
     response = requests.post(f"{app.url}/api/invocations",
         headers={"Authorization": f"Bearer {token}"},
         json={"id": str(uuid4()), "session_id": str(uuid4()),
-              "input": [{"role": "user", "content": question}]})
+              "input": {"messages": [{"role": "user", "content": question}]}})
     response.raise_for_status()
-    return response.json()["output"][-1]["content"]
+    # Resposta: {"id", "status", "output": {"output": [mensagens], "status"}}
+    return response.json()["output"]["output"][-1]["content"]
 
 # COMMAND ----------
 
