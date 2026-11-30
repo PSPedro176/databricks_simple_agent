@@ -51,6 +51,9 @@ JUDGE_DEEPSEEK = "databricks:/system.ai.deepseek-v4-flash"
 # Avaliações ficam no mesmo experimento dos traces do agente
 mlflow.set_experiment(TRACING_EXPERIMENT)
 
+# Versão do agente (aba Agent Versions do experimento)
+mlflow.set_active_model(name="demo-agent-v1") # TODO: Atualizar a cada nova versão
+
 # COMMAND ----------
 
 # MAGIC %md
@@ -179,7 +182,10 @@ print(f"{len(data)} de {len(expectations)} traces encontrados")
 
 # DBTITLE 1,Avaliação
 # Sem predict_fn: inputs, outputs e etapas (LLM, tools) vêm do próprio trace
-results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
+# O evaluate reaproveita a run ativa: registrar o dataset nela mantém a referência a ele no MLflow
+with mlflow.start_run():
+    mlflow.log_input(eval_dataset, context="evaluation")
+    results = mlflow.genai.evaluate(data=data, scorers=agent_scorers, model_id=mlflow.get_active_model_id())
 
 # COMMAND ----------
 
@@ -197,10 +203,10 @@ results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
 # MAGIC
 # MAGIC results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, scorers=agent_scorers)
 # MAGIC ```
-# MAGIC ###### Reaproveitar traces existentes ou forçar avaliação a cada trace
+# MAGIC ###### Reaproveitar traces existentes do experimento, sem o dataset: scorers que dependem de `expectations` (ex.: Correctness) são ignorados
 # MAGIC ```python
-# MAGIC data = mlflow.search_traces(max_results=500, order_by=["timestamp_ms DESC"], return_type="list")
-# MAGIC results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
+# MAGIC traces = mlflow.search_traces(max_results=500, order_by=["timestamp_ms DESC"], return_type="list")
+# MAGIC results = mlflow.genai.evaluate(data=traces, scorers=agent_scorers)
 # MAGIC ```
 
 # COMMAND ----------
