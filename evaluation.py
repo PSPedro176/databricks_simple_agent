@@ -43,6 +43,7 @@ TRACING_EXPERIMENT = '/Shared/agentbricks_traces/demo-agent-hfsiud'
 
 EVAL_DATASET_VOLUME = f"/Volumes/{CATALOG}/{SCHEMA}/raw_data/eval_dataset"
 EVAL_DATASET_TABLE = f"{CATALOG}.{SCHEMA}.eval_dataset"
+PROMPT_URI = f"prompts:/{CATALOG}.{SCHEMA}.demo_prompt@production" # registrado no setup
 
 # Modelos OSS usados como juízes, via Unity Gateway
 JUDGE_GLM = "databricks:/system.ai.glm-5-3"
@@ -187,6 +188,7 @@ print(f"{len(data)} de {len(expectations)} traces encontrados")
 # O evaluate reaproveita a run ativa: registrar o dataset nela mantém a referência a ele no MLflow
 with mlflow.start_run():
     mlflow.log_input(eval_dataset, context="evaluation")
+    mlflow.genai.load_prompt(PROMPT_URI) # liga a versão do prompt à run e à versão do agente
     results = mlflow.genai.evaluate(data=data, scorers=agent_scorers, model_id=mlflow.get_active_model_id())
 
 # COMMAND ----------
@@ -253,6 +255,6 @@ queue = existing_queues.get(QUEUE_NAME) or rq.create_review_queue(
     question_ids=[feedback_question.question_id, nps_question.question_id],
 )
 
-rq.add_review_queue_member(exp_id, queue.queue_id, user=["pedro.perdomo@databricks.com", "caue.santana@databricks.com"]) # TODO: Atualizar
+rq.add_review_queue_member(exp_id, queue.queue_id, user="pedro.perdomo@databricks.com") # TODO: Atualizar
 
 rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=[d["trace"].info.trace_id for d in data])
