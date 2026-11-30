@@ -48,10 +48,11 @@ EVAL_DATASET_TABLE = f"{CATALOG}.{SCHEMA}.eval_dataset"
 JUDGE_GLM = "databricks:/system.ai.glm-5-3"
 JUDGE_DEEPSEEK = "databricks:/system.ai.deepseek-v4-flash"
 
-# Avaliações ficam no mesmo experimento dos traces do agente
-mlflow.set_experiment(TRACING_EXPERIMENT)
 
-# Versão do agente (aba Agent Versions do experimento)
+# COMMAND ----------
+
+# DBTITLE 1,Ambiente mlflow
+mlflow.set_experiment(TRACING_EXPERIMENT)
 mlflow.set_active_model(name="demo-agent-v1") # TODO: Atualizar a cada nova versão
 
 # COMMAND ----------
@@ -99,7 +100,7 @@ personalized_score_2 = Guidelines(
 
 personalized_scores = [personalized_score_1, personalized_score_2]
 
-# Opção 4: Avaliadores definidos usando funções
+# Opção 3: Avaliadores definidos usando funções
 # Tempo total da chamada ao agente, em segundos
 @scorer(aggregations=["mean", "p90"])
 def response_time_s(trace):
@@ -107,7 +108,7 @@ def response_time_s(trace):
 
 code_scores = standard_scores + personalized_scores + [response_time_s]
 
-# Opção 3: Buscar avaliadores registrados no experimento (UI ou .register()),
+# Opção 4: Buscar avaliadores registrados no experimento (UI ou .register()),
 # ignorando os já definidos acima
 code_names = {s.name for s in code_scores}
 ui_scores = [s for s in scorers.list_scorers() if s.name not in code_names]
@@ -132,14 +133,10 @@ for s in code_scores:
 
 # COMMAND ----------
 
-# DBTITLE 1,App
+# DBTITLE 1,App e token de invocação
 w = WorkspaceClient()
 app = w.apps.get(APP_NAME)
 
-# COMMAND ----------
-
-# DBTITLE 1,Invocando o agente
-# Token gerado junto com as chamadas: ele expira, e um token antigo faz as tools falharem (502)
 token = requests.post(f"{w.config.host}/oidc/v1/token", data={
     "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
     "subject_token": dbutils.notebook.entry_point.getDbutils().notebook().getContext().apiToken().get(),
@@ -149,6 +146,10 @@ token = requests.post(f"{w.config.host}/oidc/v1/token", data={
     "audience": app.oauth2_app_client_id,
 }).json()["access_token"]
 
+
+# COMMAND ----------
+
+# DBTITLE 1,Invocando o agente
 def invoke_agent(question):
     requests.post(f"{app.url}/api/invocations",
         headers={"Authorization": f"Bearer {token}"},
@@ -252,6 +253,6 @@ queue = existing_queues.get(QUEUE_NAME) or rq.create_review_queue(
     question_ids=[feedback_question.question_id, nps_question.question_id],
 )
 
-rq.add_review_queue_member(exp_id, queue.queue_id, user="your.email@email.com") # TODO: Atualizar
+rq.add_review_queue_member(exp_id, queue.queue_id, user=["pedro.perdomo@databricks.com", "caue.santana@databricks.com"]) # TODO: Atualizar
 
 rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=[d["trace"].info.trace_id for d in data])
