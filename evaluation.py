@@ -140,20 +140,59 @@ token = requests.post(f"{w.config.host}/oidc/v1/token", data={
 
 # COMMAND ----------
 
-# DBTITLE 1,Função de avaliação
-def predict_wrapper(question):
-    response = requests.post(f"{app.url}/api/invocations",
+# DBTITLE 1,Invocando o agente
+# Cada chamada usa um session_id novo; o app grava esse id no metadata do trace
+def invoke_agent(question):
+    session_id = str(uuid4())
+    requests.post(f"{app.url}/api/invocations",
         headers={"Authorization": f"Bearer {token}"},
-        json={"id": str(uuid4()), "session_id": str(uuid4()),
-              "input": {"messages": [{"role": "user", "content": question}]}})
-    response.raise_for_status()
-    # Resposta: {"id", "status", "output": {"output": [mensagens], "status"}}
-    return response.json()["output"]["output"][-1]["content"]
+        json={"id": str(uuid4()), "session_id": session_id,
+              "input": {"messages": [{"role": "user", "content": question}]}},
+    ).raise_for_status()
+    return session_id
+
+# session_id -> expectations do dataset
+expectations = {
+    invoke_agent(r["inputs"]["question"]): r["expectations"]
+    for r in eval_dataset.to_df().to_dict("records")
+}
+
+# COMMAND ----------
+
+# DBTITLE 1,Recuperando os traces completos do app
+# Se vier incompleto, aguarde alguns segundos: o app grava os traces de forma assíncrona
+traces = mlflow.search_traces(max_results=2 * len(expectations), order_by=["timestamp_ms DESC"], return_type="list")
+
+data = [
+    {"trace": t, "expectations": expectations[t.info.trace_metadata["mlflow.trace.session"]]}
+    for t in traces
+    if t.info.trace_metadata.get("mlflow.trace.session") in expectations
+]
+print(f"{len(data)} de {len(expectations)} traces encontrados")
 
 # COMMAND ----------
 
 # DBTITLE 1,Avaliação
-results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, scorers=agent_scorers)
+# Sem predict_fn: inputs, outputs e etapas (LLM, tools) vêm do próprio trace
+results = mlflow.genai.evaluate(data=data, scorers=agent_scorers)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ###### Alternativa mais simples: passar uma função ao `evaluate`, que chama o agente para cada linha.
+# MAGIC ###### Schema: as chaves de `inputs` do dataset (`question`, definida no `setup`) viram os argumentos da função, e o retorno vira `outputs`.
+# MAGIC ###### Limitação: o trace avaliado é o da função no notebook, sem as etapas internas do agente.
+# MAGIC ```python
+# MAGIC def predict_wrapper(question):
+# MAGIC     response = requests.post(f"{app.url}/api/invocations",
+# MAGIC         headers={"Authorization": f"Bearer {token}"},
+# MAGIC         json={"id": str(uuid4()), "session_id": str(uuid4()),
+# MAGIC               "input": {"messages": [{"role": "user", "content": question}]}})
+# MAGIC     response.raise_for_status()
+# MAGIC     return response.json()["output"]["output"][-1]["content"]
+# MAGIC
+# MAGIC results = mlflow.genai.evaluate(data=eval_dataset, predict_fn=predict_wrapper, scorers=agent_scorers)
+# MAGIC ```
 
 # COMMAND ----------
 
@@ -199,5 +238,4 @@ queue = existing_queues.get(QUEUE_NAME) or rq.create_review_queue(
 
 rq.add_review_queue_member(exp_id, queue.queue_id, user="your.email@email.com") # TODO: Atualizar
 
-traces_df = mlflow.search_traces(run_id=results.run_id)
-rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=traces_df["trace_id"].tolist())
+rq.add_review_queue_items(exp_id, queue.queue_id, trace_ids=[d["trace"].info.trace_id for d in data])
