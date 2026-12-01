@@ -23,15 +23,15 @@ cd demo-agent
 ```bash
 agentbricks tools add uc-function perdomo_demos_workspace_catalog.demo_agents.get_customer_by_email --auth user
 agentbricks tools add uc-function perdomo_demos_workspace_catalog.demo_agents.get_billing_and_subs --auth user
-agentbricks tools add genie-agent <space_id> --name genie_clientes --auth user   # id de 32 caracteres da sala Genie
-agentbricks tools list --kind mcp                                               # confirma o nome do MCP do Slack
-agentbricks tools add mcp system.ai.slack --name slack --auth user
 ```
 
 #### 4. Prompt do Prompt Registry
+- Rodar no terminal:
 ```bash
 agentbricks experimental prompts bind perdomo_demos_workspace_catalog.demo_agents.demo_prompt   # dá ao app acesso ao prompt
 echo 'MLFLOW_REGISTRY_URI="databricks-uc"' >> .env   # no `agentbricks dev`, busca o prompt no UC e não no MLflow local
+```
+- Pedir para Pi com Haiku 5.5:
 ```
 - Em `agent/agent.py`, troque o `instructions=` fixo por:
 ```python
@@ -52,6 +52,20 @@ agentbricks dev
 agentbricks deploy demo-agent
 agentbricks deployments get agent-bricks-demo-agent
 ```
+#### 7. Customização (pode ser necessário limpar cache do navegador)
+```
+agentbricks tools add genie-agent <space_id> --name genie_clientes --auth user   # id de 32 caracteres da sala Genie
+agentbricks tools list --kind mcp                                               # confirma o nome do MCP do Slack
+agentbricks tools add mcp system.ai.slack --name slack --auth user
+agentbricks deploy demo-agent
+```
+
+#### 8. Limpeza
+```bash
+agentbricks deployments delete agent-bricks-demo-agent --delete-source   # remove o app e o código no workspace
+```
+
+## Informações
 - Interface de chat disponível na URL do app
 - No primeiro acesso, o usuário autoriza o app no navegador; se novos escopos não forem pedidos, limpe os cookies do app
 - Traces em `/Shared/agentbricks_traces/`
@@ -63,14 +77,9 @@ agentbricks deployments get agent-bricks-demo-agent
 - App: o deploy concede apenas o necessário para modelo, prompt, tracing e memória
 
 #### Obs
-- Modelo: `system.ai.claude-sonnet-5-5` via Unity Gateway, chamado com a identidade do app
+- Modelo: `system.ai.claude-sonnet-5-5` via Unity Gateway, chamado com a identidade do app (modelo padrão do template)
 - Chamada via API: use token OAuth do usuário (PAT não funciona), o usuário precisa de `CAN USE` no app
 ```bash
 agentbricks --profile <perfil> endpoint invoke agent-bricks-demo-agent --path /api/invocations \
   --json "{\"id\": \"$(uuidgen)\", \"session_id\": \"$(uuidgen)\", \"input\": {\"messages\": [{\"role\": \"user\", \"content\": \"What is the full address of john21@example.net?\"}]}}"
-```
-
-#### Limpeza
-```bash
-agentbricks deployments delete agent-bricks-demo-agent --delete-source   # remove o app e o código no workspace
 ```
