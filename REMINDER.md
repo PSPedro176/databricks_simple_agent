@@ -22,3 +22,5 @@
 #### Pendências
 - Traces no Unity Catalog: criar experimento ligado ao UC + `agentbricks tracing bind` + deploy
 - Visualização da review queue: formato do trace do agente não é parseado pela UI
+
+Excalidraw para apresentar: Fluxo de Avaliação - Pergunta Expectativa Resposta.excalidraw

@@ -55,6 +55,8 @@ JUDGE_DEEPSEEK = "databricks:/system.ai.deepseek-v4-flash"
 # DBTITLE 1,Ambiente mlflow
 mlflow.set_experiment(TRACING_EXPERIMENT)
 mlflow.set_active_model(name="demo-agent-v1") # TODO: Atualizar a cada nova versão
+# Só as avaliações ficam ligadas à versão. Para ligar também os traces do app, defina AGENT_VERSION no
+# app.yaml do agente e chame mlflow.set_active_model(name=os.getenv("AGENT_VERSION")) em runtime/main.py
 
 # COMMAND ----------
 
