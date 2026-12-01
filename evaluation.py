@@ -16,6 +16,7 @@
 
 # DBTITLE 1,Bibliotecas
 import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import mlflow
@@ -54,9 +55,8 @@ JUDGE_DEEPSEEK = "databricks:/system.ai.deepseek-v4-flash"
 
 # DBTITLE 1,Ambiente mlflow
 mlflow.set_experiment(TRACING_EXPERIMENT)
-mlflow.set_active_model(name="demo-agent-v1") # TODO: Atualizar a cada nova versão
-# Só as avaliações ficam ligadas à versão. Para ligar também os traces do app, defina AGENT_VERSION no
-# app.yaml do agente e chame mlflow.set_active_model(name=os.getenv("AGENT_VERSION")) em runtime/main.py
+mlflow.set_active_model(name="demo-agent-v1")
+# Para automatizar, definir AGENT_VERSION no app.yaml e chamar mlflow.set_active_model(name=os.getenv("AGENT_VERSION")) em runtime/main.py
 
 # COMMAND ----------
 
@@ -164,8 +164,8 @@ start_ms = int(time.time() * 1000)
 
 # pergunta -> expectations do dataset
 expectations = {r["inputs"]["question"]: r["expectations"] for r in eval_dataset.to_df().to_dict("records")}
-for question in expectations:
-    invoke_agent(question)
+with ThreadPoolExecutor(max_workers=8) as pool:
+    list(pool.map(invoke_agent, expectations))
 
 # COMMAND ----------
 
