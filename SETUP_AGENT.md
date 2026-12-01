@@ -34,12 +34,12 @@ echo 'MLFLOW_REGISTRY_URI="databricks-uc"' >> .env   # no `agentbricks dev`, bus
 - Pedir para Pi com Haiku 5.5:
 ```
 - Em `agent/agent.py`, troque o `instructions=` fixo por:
+- E adicione `import mlflow` no topo do arquivo
 ```python
 instructions=mlflow.genai.load_prompt(
     "prompts:/perdomo_demos_workspace_catalog.demo_agents.demo_prompt@production"
 ).format(),
 ```
-- E adicione `import mlflow` no topo do arquivo
 
 #### 5. Teste local (opcional)
 ```bash
@@ -57,7 +57,7 @@ agentbricks deployments get agent-bricks-demo-agent
 agentbricks tools add genie-agent <space_id> --name genie_clientes --auth user   # id de 32 caracteres da sala Genie
 agentbricks tools list --kind mcp                                               # confirma o nome do MCP do Slack
 agentbricks tools add mcp system.ai.slack --name slack --auth user
-agentbricks deploy demo-agent
+agentbricks deploy demo-agent --allow-user-scope-update
 ```
 
 #### 8. Limpeza
